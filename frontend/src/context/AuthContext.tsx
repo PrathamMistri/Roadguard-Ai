@@ -20,13 +20,27 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(() => {
     const saved = localStorage.getItem('roadguard_token');
     if (!saved || saved.startsWith('demo_token')) return null;
     return saved;
   });
-  const [isLoadingAuth, setIsLoadingAuth] = useState<boolean>(true);
+  const [user, setUser] = useState<User | null>(() => {
+    const savedToken = localStorage.getItem('roadguard_token');
+    const savedUserRaw = localStorage.getItem('roadguard_user');
+    if (!savedToken || savedToken.startsWith('demo_token') || !savedUserRaw) return null;
+    try {
+      return JSON.parse(savedUserRaw) as User;
+    } catch {
+      return null;
+    }
+  });
+  const [isLoadingAuth, setIsLoadingAuth] = useState<boolean>(() => {
+    const savedToken = localStorage.getItem('roadguard_token');
+    const savedUserRaw = localStorage.getItem('roadguard_user');
+    if (!savedToken || savedToken.startsWith('demo_token')) return false;
+    return !savedUserRaw;
+  });
 
   useEffect(() => {
     const verifySession = async () => {
@@ -45,11 +59,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setUser(resp.data);
         setToken(savedToken);
         localStorage.setItem('roadguard_user', JSON.stringify(resp.data));
-      } catch {
-        localStorage.removeItem('roadguard_token');
-        localStorage.removeItem('roadguard_user');
-        setUser(null);
-        setToken(null);
+      } catch (err: any) {
+        const status = err?.response?.status;
+        if (status === 401 || status === 403 || !localStorage.getItem('roadguard_user')) {
+          localStorage.removeItem('roadguard_token');
+          localStorage.removeItem('roadguard_user');
+          setUser(null);
+          setToken(null);
+        }
       } finally {
         setIsLoadingAuth(false);
       }

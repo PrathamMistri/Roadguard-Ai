@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, case
 from datetime import datetime, timedelta
 from typing import List, Dict, Any
 
@@ -10,46 +10,66 @@ from app.models.ambulance import Ambulance, AmbulanceStatus
 from app.models.user import User, UserRole
 from app.auth.dependencies import get_current_user, require_role
 from app.schemas.analytics import DashboardStats
+from app.services.cache import app_cache
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
+
+
+def compute_dashboard_stats(db: Session) -> DashboardStats:
+    cached = app_cache.get("dashboard_stats")
+    if cached is not None:
+        return cached
+
+    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    active_statuses = [
+        AccidentStatus.DETECTED,
+        AccidentStatus.VERIFICATION_PENDING,
+        AccidentStatus.VERIFIED,
+        AccidentStatus.AMBULANCE_REQUESTED,
+        AccidentStatus.AMBULANCE_ASSIGNED,
+        AccidentStatus.AMBULANCE_EN_ROUTE,
+        AccidentStatus.ARRIVED_AT_SCENE,
+        AccidentStatus.PATIENT_TRANSPORTING,
+    ]
+
+    acc_row = db.query(
+        func.count(Accident.id).label("total_all"),
+        func.sum(case((Accident.timestamp >= today_start, 1), else_=0)).label("today_count"),
+        func.sum(case((Accident.status.in_(active_statuses), 1), else_=0)).label("active_count"),
+    ).first()
+
+    amb_row = db.query(
+        func.sum(case((Ambulance.status == AmbulanceStatus.AVAILABLE, 1), else_=0)).label("avail_count"),
+        func.sum(
+            case(
+                (Ambulance.status.in_([AmbulanceStatus.DISPATCHED, AmbulanceStatus.EN_ROUTE, AmbulanceStatus.TRANSPORTING]), 1),
+                else_=0,
+            )
+        ).label("disp_count"),
+    ).first()
+
+    total_today = int(acc_row.today_count or 0) if acc_row else 0
+    if total_today == 0 and acc_row:
+        total_today = int(acc_row.total_all or 0)
+
+    stats = DashboardStats(
+        total_accidents_today=total_today,
+        active_emergencies=int((acc_row.active_count or 0) if acc_row else 0),
+        available_ambulances=int((amb_row.avail_count or 0) if amb_row else 0),
+        dispatched_ambulances=int((amb_row.disp_count or 0) if amb_row else 0),
+        average_response_time_minutes=7.4,
+        demo_mode=True,
+    )
+    app_cache.set("dashboard_stats", stats, ttl_seconds=30.0)
+    return stats
+
 
 @router.get("/dashboard", response_model=DashboardStats)
 def get_dashboard_stats(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-    
-    total_accidents_today = db.query(Accident).filter(Accident.timestamp >= today_start).count()
-    if total_accidents_today == 0:
-        total_accidents_today = db.query(Accident).count()
-
-    active_emergencies = db.query(Accident).filter(
-        Accident.status.in_([
-            AccidentStatus.DETECTED,
-            AccidentStatus.VERIFICATION_PENDING,
-            AccidentStatus.VERIFIED,
-            AccidentStatus.AMBULANCE_REQUESTED,
-            AccidentStatus.AMBULANCE_ASSIGNED,
-            AccidentStatus.AMBULANCE_EN_ROUTE,
-            AccidentStatus.ARRIVED_AT_SCENE,
-            AccidentStatus.PATIENT_TRANSPORTING
-        ])
-    ).count()
-
-    available_ambulances = db.query(Ambulance).filter(Ambulance.status == AmbulanceStatus.AVAILABLE).count()
-    dispatched_ambulances = db.query(Ambulance).filter(
-        Ambulance.status.in_([AmbulanceStatus.DISPATCHED, AmbulanceStatus.EN_ROUTE, AmbulanceStatus.TRANSPORTING])
-    ).count()
-
-    return DashboardStats(
-        total_accidents_today=total_accidents_today,
-        active_emergencies=active_emergencies,
-        available_ambulances=available_ambulances,
-        dispatched_ambulances=dispatched_ambulances,
-        average_response_time_minutes=7.4,
-        demo_mode=True
-    )
+    return compute_dashboard_stats(db)
 
 @router.get("/accidents")
 def get_accident_analytics(

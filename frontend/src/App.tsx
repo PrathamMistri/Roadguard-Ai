@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
@@ -12,11 +12,9 @@ import { SettingsPage } from './pages/SettingsPage';
 import { LoginPage } from './pages/LoginPage';
 
 import {
-  accidentsApi,
-  ambulancesApi,
   analyticsApi,
-  notificationsApi,
   detectionApi,
+  systemApi,
 } from './services/api';
 import { wsService } from './services/websocket';
 import { Accident, Ambulance, DashboardStats, NotificationItem } from './types';
@@ -40,12 +38,14 @@ export const AppContent: React.FC = () => {
   } | null>(null);
 
   const role = user?.role || 'OPERATOR';
-  const allowedTabsByRole: Record<string, string[]> = {
-    ADMIN: ['dashboard', 'detection', 'accidents', 'ambulances', 'alerts', 'analytics', 'settings'],
-    OPERATOR: ['dashboard', 'detection', 'accidents', 'ambulances', 'alerts'],
-    AMBULANCE_DRIVER: ['ambulances', 'dashboard'],
-  };
-  const allowedTabs = allowedTabsByRole[role] || ['dashboard'];
+  const allowedTabs = useMemo(() => {
+    const allowedTabsByRole: Record<string, string[]> = {
+      ADMIN: ['dashboard', 'detection', 'accidents', 'ambulances', 'alerts', 'analytics', 'settings'],
+      OPERATOR: ['dashboard', 'detection', 'accidents', 'ambulances', 'alerts'],
+      AMBULANCE_DRIVER: ['ambulances', 'dashboard'],
+    };
+    return allowedTabsByRole[role] || ['dashboard'];
+  }, [role]);
 
   // Enforce allowed tab when role changes
   useEffect(() => {
@@ -55,28 +55,22 @@ export const AppContent: React.FC = () => {
     } else if (!allowedTabs.includes(currentTab)) {
       setCurrentTab('dashboard');
     }
-  }, [user?.role]);
+  }, [user?.role, allowedTabs]);
 
-  // Fetch initial data once authenticated
-  const fetchData = async () => {
+  // Fetch initial data in a single bootstrap call once authenticated
+  const fetchData = useCallback(async () => {
     if (!isAuthenticated || !user) return;
     try {
-      const canSeeNotifs = user.role === 'ADMIN' || user.role === 'OPERATOR';
-      const [accRes, ambRes, statsRes, notifRes] = await Promise.allSettled([
-        accidentsApi.getAll(),
-        ambulancesApi.getAll(),
-        analyticsApi.getDashboardStats(),
-        canSeeNotifs ? notificationsApi.getAll() : Promise.resolve({ data: [] as NotificationItem[] }),
-      ]);
-
-      if (accRes.status === 'fulfilled') setAccidents(accRes.value.data);
-      if (ambRes.status === 'fulfilled') setAmbulances(ambRes.value.data);
-      if (statsRes.status === 'fulfilled') setStats(statsRes.value.data);
-      if (notifRes.status === 'fulfilled') setNotifications(notifRes.value.data);
+      const resp = await systemApi.getBootstrap();
+      const { accidents: accData, ambulances: ambData, stats: statsData, notifications: notifData } = resp.data;
+      setAccidents(accData || []);
+      setAmbulances(ambData || []);
+      if (statsData) setStats(statsData);
+      setNotifications(notifData || []);
     } catch (e) {
       console.error('Error fetching initial data:', e);
     }
-  };
+  }, [isAuthenticated, user?.role]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -176,6 +170,83 @@ export const AppContent: React.FC = () => {
     };
   }, [isAuthenticated, user?.role]);
 
+  const handleSimulateAccident = useCallback(async () => {
+    setIsSimulating(true);
+    try {
+      const res = await detectionApi.simulate();
+      const newAcc = res.data.accident;
+      const assignedAmb = res.data.assigned_ambulance;
+      if (newAcc) {
+        setActiveAlertTicker(
+          `SIMULATION: Accident generated at ${newAcc.address}. Nearest ambulance dispatched.`
+        );
+        setAccidents((prev) => {
+          if (prev.some((a) => a.id === newAcc.id)) return prev;
+          return [
+            {
+              ...newAcc,
+              timestamp: new Date().toISOString(),
+              detection_source: 'SIMULATION',
+              assigned_ambulance_id: assignedAmb?.id || null,
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            },
+            ...prev,
+          ];
+        });
+      }
+      if (assignedAmb?.id) {
+        setAmbulances((prev) =>
+          prev.map((a) => (a.id === assignedAmb.id ? { ...a, status: 'EN_ROUTE' } : a))
+        );
+      }
+      fetchData();
+    } catch (e) {
+      console.error('Simulation error:', e);
+    } finally {
+      setIsSimulating(false);
+    }
+  }, [fetchData]);
+
+  const activeIncidentsCount = useMemo(
+    () =>
+      accidents.filter((a) =>
+        ['DETECTED', 'VERIFIED', 'AMBULANCE_EN_ROUTE', 'ARRIVED_AT_SCENE', 'PATIENT_TRANSPORTING'].includes(
+          a.status
+        )
+      ).length,
+    [accidents]
+  );
+
+  const availableAmbulancesCount = useMemo(
+    () => ambulances.filter((a) => a.status === 'AVAILABLE').length,
+    [ambulances]
+  );
+  const effectiveTab = allowedTabs.includes(currentTab) ? currentTab : allowedTabs[0];
+
+  const handleSelectDashboardAccident = useCallback(() => {
+    if (allowedTabs.includes('accidents')) setCurrentTab('accidents');
+  }, [allowedTabs]);
+
+  const handleAccidentPatched = useCallback((accidentId: string, patch: Partial<Accident>) => {
+    setAccidents((prev) =>
+      prev.map((acc) => (acc.id === accidentId ? { ...acc, ...patch } : acc))
+    );
+  }, []);
+
+  const handleAmbulancePatched = useCallback((ambulanceId: string, patch: Partial<Ambulance>) => {
+    setAmbulances((prev) =>
+      prev.map((amb) => (amb.id === ambulanceId ? { ...amb, ...patch } : amb))
+    );
+  }, []);
+
+  const handleNotificationAdded = useCallback((notif: NotificationItem) => {
+    setNotifications((prev) => {
+      if (prev.some((n) => n.id === notif.id)) return prev;
+      return [notif, ...prev];
+    });
+  }, []);
+
   if (isLoadingAuth) {
     return (
       <div className="min-h-screen bg-[#0b1120] flex items-center justify-center text-slate-300 gap-2 text-sm">
@@ -188,31 +259,6 @@ export const AppContent: React.FC = () => {
   if (!isAuthenticated) {
     return <LoginPage />;
   }
-
-  const handleSimulateAccident = async () => {
-    setIsSimulating(true);
-    try {
-      const res = await detectionApi.simulate();
-      const newAcc = res.data.accident;
-      setActiveAlertTicker(
-        `SIMULATION: Accident generated at ${newAcc.address}. Nearest ambulance dispatched.`
-      );
-      await fetchData();
-    } catch (e) {
-      console.error('Simulation error:', e);
-    } finally {
-      setIsSimulating(false);
-    }
-  };
-
-  const activeIncidentsCount = accidents.filter((a) =>
-    ['DETECTED', 'VERIFIED', 'AMBULANCE_EN_ROUTE', 'ARRIVED_AT_SCENE', 'PATIENT_TRANSPORTING'].includes(
-      a.status
-    )
-  ).length;
-
-  const availableAmbulancesCount = ambulances.filter((a) => a.status === 'AVAILABLE').length;
-  const effectiveTab = allowedTabs.includes(currentTab) ? currentTab : allowedTabs[0];
 
   return (
     <div className="min-h-screen bg-[#0b1120] text-slate-100 flex font-sans">
@@ -239,9 +285,7 @@ export const AppContent: React.FC = () => {
               stats={stats}
               accidents={accidents}
               ambulances={ambulances}
-              onSelectAccident={() => {
-                if (allowedTabs.includes('accidents')) setCurrentTab('accidents');
-              }}
+              onSelectAccident={handleSelectDashboardAccident}
               onRefresh={fetchData}
             />
           )}
@@ -258,6 +302,7 @@ export const AppContent: React.FC = () => {
               accidents={accidents}
               onSelectAccident={() => {}}
               onRefresh={fetchData}
+              onAccidentPatched={handleAccidentPatched}
             />
           )}
 
@@ -266,11 +311,17 @@ export const AppContent: React.FC = () => {
               ambulances={ambulances}
               accidents={accidents}
               onRefresh={fetchData}
+              onAmbulancePatched={handleAmbulancePatched}
+              onAccidentPatched={handleAccidentPatched}
             />
           )}
 
           {effectiveTab === 'alerts' && allowedTabs.includes('alerts') && (
-            <AlertsPage notifications={notifications} onRefresh={fetchData} />
+            <AlertsPage
+              notifications={notifications}
+              onRefresh={fetchData}
+              onNotificationAdded={handleNotificationAdded}
+            />
           )}
 
           {effectiveTab === 'analytics' && allowedTabs.includes('analytics') && <AnalyticsPage />}

@@ -15,9 +15,10 @@ import { notificationsApi } from '../services/api';
 interface AlertsPageProps {
   notifications: NotificationItem[];
   onRefresh: () => void;
+  onNotificationAdded?: (notif: NotificationItem) => void;
 }
 
-export const AlertsPage: React.FC<AlertsPageProps> = ({ notifications, onRefresh }) => {
+export const AlertsPage: React.FC<AlertsPageProps> = ({ notifications, onRefresh, onNotificationAdded }) => {
   const [recipient, setRecipient] = useState('');
   const [notificationType, setNotificationType] = useState<'SMS' | 'NTFY' | 'EMAIL' | 'BROWSER'>('SMS');
   const [title, setTitle] = useState('ROADGUARD AI ALERT');
@@ -30,13 +31,17 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ notifications, onRefresh
     e.preventDefault();
     setIsSending(true);
     try {
-      await notificationsApi.sendTest({
+      const res = await notificationsApi.sendTest({
         recipient,
         notification_type: notificationType,
         title,
         message,
       });
-      onRefresh();
+      if (onNotificationAdded && res.data) {
+        onNotificationAdded(res.data);
+      } else {
+        onRefresh();
+      }
     } catch (e) {
       console.error(e);
     } finally {

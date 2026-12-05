@@ -23,6 +23,8 @@ from app.auth.dependencies import get_current_user, require_role
 from app.dispatch.engine import DispatchEngine
 from app.notifications.service import NotificationService
 from app.websocket.connection_manager import ws_manager
+from app.services.cache import upsert_cached_record, sync_dashboard_stats_cache
+from app.schemas.accident import AccidentResponse
 
 router = APIRouter(prefix="/detection", tags=["AI Detection"])
 
@@ -146,9 +148,6 @@ async def _run_video_analysis_and_persist(
             updated_at=now,
         )
         db.add(accident)
-        db.commit()
-        db.refresh(accident)
-
         event = AccidentEvent(
             accident_id=accident.id,
             frame_index=int(analysis["peak_time_sec"] * analysis["fps"]),
@@ -160,6 +159,8 @@ async def _run_video_analysis_and_persist(
         )
         db.add(event)
         db.commit()
+        upsert_cached_record("accidents:all", AccidentResponse.model_validate(accident), prepend=True, max_len=100, ttl_seconds=60.0)
+        sync_dashboard_stats_cache()
 
         await ws_manager.broadcast("accident_detected", {
             "id": accident.id,

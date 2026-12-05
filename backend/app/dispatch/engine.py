@@ -9,6 +9,9 @@ from app.models.dispatch import Dispatch, DispatchStatus
 from app.services.haversine import haversine_distance, estimate_eta_minutes
 from app.notifications.service import NotificationService
 from app.websocket.connection_manager import ws_manager
+from app.services.cache import upsert_cached_record, sync_dashboard_stats_cache
+from app.schemas.accident import AccidentResponse
+from app.schemas.ambulance import AmbulanceResponse
 
 logger = logging.getLogger("roadguard.dispatch")
 
@@ -95,7 +98,9 @@ class DispatchEngine:
         )
         db.add(dispatch)
         db.commit()
-        db.refresh(dispatch)
+        upsert_cached_record("accidents:all", AccidentResponse.model_validate(accident), prepend=True, max_len=100, ttl_seconds=60.0)
+        upsert_cached_record("ambulances:all", AmbulanceResponse.model_validate(target_ambulance), ttl_seconds=60.0)
+        sync_dashboard_stats_cache()
 
         # Broadcast WebSocket events
         await ws_manager.broadcast("ambulance_dispatched", {
@@ -113,8 +118,8 @@ class DispatchEngine:
             "assigned_ambulance_id": target_ambulance.id
         })
 
-        # Send alert
-        await NotificationService.send_accident_alert(db, accident, ambulance=target_ambulance)
+        # Send external alerts asynchronously so button click returns immediately
+        NotificationService.dispatch_accident_alert_background(accident.id, ambulance_id=target_ambulance.id)
 
         return dispatch
 
@@ -145,8 +150,13 @@ class DispatchEngine:
                 ambulance.status = AmbulanceStatus.EN_ROUTE
             if accident:
                 accident.status = AccidentStatus.AMBULANCE_EN_ROUTE
-            
+
             db.commit()
+            if accident:
+                upsert_cached_record("accidents:all", AccidentResponse.model_validate(accident), prepend=True, max_len=100, ttl_seconds=60.0)
+            if ambulance:
+                upsert_cached_record("ambulances:all", AmbulanceResponse.model_validate(ambulance), ttl_seconds=60.0)
+            sync_dashboard_stats_cache()
 
             await ws_manager.broadcast("ambulance_accepted", {
                 "dispatch_id": dispatch.id,
@@ -165,6 +175,11 @@ class DispatchEngine:
                 accident.status = AccidentStatus.AMBULANCE_REQUESTED
 
             db.commit()
+            if accident:
+                upsert_cached_record("accidents:all", AccidentResponse.model_validate(accident), prepend=True, max_len=100, ttl_seconds=60.0)
+            if ambulance:
+                upsert_cached_record("ambulances:all", AmbulanceResponse.model_validate(ambulance), ttl_seconds=60.0)
+            sync_dashboard_stats_cache()
 
             await ws_manager.broadcast("ambulance_rejected", {
                 "dispatch_id": dispatch.id,

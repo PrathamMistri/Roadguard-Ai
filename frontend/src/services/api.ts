@@ -92,6 +92,13 @@ export const notificationsApi = {
 };
 
 export const systemApi = {
+  getBootstrap: () =>
+    api.get<{
+      accidents: Accident[];
+      ambulances: Ambulance[];
+      stats: DashboardStats;
+      notifications: NotificationItem[];
+    }>('/system/bootstrap'),
   getStatus: () => api.get('/system/status'),
   getHealth: () => api.get('/system/health'),
 };

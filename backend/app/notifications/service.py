@@ -1,4 +1,5 @@
 import re
+import asyncio
 import logging
 import datetime
 from typing import Optional
@@ -6,10 +7,21 @@ from sqlalchemy.orm import Session
 import httpx
 
 from app.config import settings
+from app.database.session import SessionLocal
 from app.models.notification import Notification, NotificationType, NotificationStatus
+from app.services.cache import upsert_cached_record
+from app.schemas.dispatch import NotificationResponse
 from app.websocket.connection_manager import ws_manager
 
 logger = logging.getLogger("roadguard.notifications")
+_shared_http_client: Optional[httpx.AsyncClient] = None
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    global _shared_http_client
+    if _shared_http_client is None or _shared_http_client.is_closed:
+        _shared_http_client = httpx.AsyncClient(timeout=10.0)
+    return _shared_http_client
 
 # Seeded dummy driver phone numbers that should not receive real SIM SMS during automated demos
 SEEDED_DEMO_PHONES = {
@@ -33,7 +45,7 @@ class NotificationService:
         payload = {"to": recipient.strip(), "message": message}
         last_err = None
 
-        # 1. Try Local Wi-Fi Gateway first (fast 3.5s timeout)
+        # 1. Try Local Wi-Fi Gateway first (fast 1.2s LAN timeout so button clicks never stall)
         if settings.TRACCAR_LOCAL_URL and settings.TRACCAR_LOCAL_TOKEN:
             local_url = settings.TRACCAR_LOCAL_URL.strip()
             headers = {
@@ -41,11 +53,11 @@ class NotificationService:
                 "Authorization": settings.TRACCAR_LOCAL_TOKEN.strip(),
             }
             try:
-                async with httpx.AsyncClient() as client:
-                    resp = await client.post(local_url, json=payload, headers=headers, timeout=3.5)
-                    if 200 <= resp.status_code < 300:
-                        return True, None, "Traccar Local SMS"
-                    last_err = f"Traccar Local HTTP {resp.status_code}: {resp.text[:140]}"
+                client = _get_http_client()
+                resp = await client.post(local_url, json=payload, headers=headers, timeout=1.2)
+                if 200 <= resp.status_code < 300:
+                    return True, None, "Traccar Local SMS"
+                last_err = f"Traccar Local HTTP {resp.status_code}: {resp.text[:140]}"
             except Exception as e:
                 last_err = f"Traccar Local unreachable ({e})"
                 logger.warning(f"{last_err} — trying Traccar Cloud fallback...")
@@ -58,11 +70,11 @@ class NotificationService:
                 "Authorization": settings.TRACCAR_CLOUD_TOKEN.strip(),
             }
             try:
-                async with httpx.AsyncClient() as client:
-                    resp = await client.post(cloud_url, json=payload, headers=headers, timeout=10.0)
-                    if 200 <= resp.status_code < 300:
-                        return True, None, "Traccar Cloud SMS"
-                    last_err = f"Traccar Cloud HTTP {resp.status_code}: {resp.text[:140]}"
+                client = _get_http_client()
+                resp = await client.post(cloud_url, json=payload, headers=headers, timeout=8.0)
+                if 200 <= resp.status_code < 300:
+                    return True, None, "Traccar Cloud SMS"
+                last_err = f"Traccar Cloud HTTP {resp.status_code}: {resp.text[:140]}"
             except Exception as e:
                 last_err = f"Traccar Cloud error: {e}"
 
@@ -97,11 +109,11 @@ class NotificationService:
             headers["Actions"] = f"view, Open Google Maps, {safe_url}"
 
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.post(url, content=message.encode("utf-8"), headers=headers, timeout=10.0)
-                if 200 <= resp.status_code < 300:
-                    return True, None
-                return False, f"ntfy HTTP {resp.status_code}: {resp.text[:160]}"
+            client = _get_http_client()
+            resp = await client.post(url, content=message.encode("utf-8"), headers=headers, timeout=8.0)
+            if 200 <= resp.status_code < 300:
+                return True, None
+            return False, f"ntfy HTTP {resp.status_code}: {resp.text[:160]}"
         except Exception as e:
             return False, str(e)
 
@@ -224,7 +236,7 @@ class NotificationService:
         )
         db.add(record)
         db.commit()
-        db.refresh(record)
+        upsert_cached_record("notifications:50", NotificationResponse.model_validate(record), prepend=True, max_len=50, ttl_seconds=60.0)
 
         await ws_manager.broadcast("notification_created", {
             "id": record.id,
@@ -265,7 +277,7 @@ class NotificationService:
         )
         db.add(record)
         db.commit()
-        db.refresh(record)
+        upsert_cached_record("notifications:50", NotificationResponse.model_validate(record), prepend=True, max_len=50, ttl_seconds=60.0)
 
         await ws_manager.broadcast("notification_created", {
             "id": record.id,
@@ -295,7 +307,7 @@ class NotificationService:
         )
         db.add(record)
         db.commit()
-        db.refresh(record)
+        upsert_cached_record("notifications:50", NotificationResponse.model_validate(record), prepend=True, max_len=50, ttl_seconds=60.0)
 
         await ws_manager.broadcast("notification_created", {
             "id": record.id,
@@ -357,3 +369,30 @@ class NotificationService:
                 title=f"Accident Alert: {accident.id}",
                 click_url=maps_link,
             )
+
+    @classmethod
+    def dispatch_accident_alert_background(cls, accident_id: str, ambulance_id: Optional[str] = None) -> None:
+        """
+        Schedules external SMS/ntfy/browser notifications in the background so UI action buttons respond immediately.
+        """
+        async def _runner():
+            from app.models.accident import Accident
+            from app.models.ambulance import Ambulance
+
+            bg_db = SessionLocal()
+            try:
+                acc = bg_db.query(Accident).filter(Accident.id == accident_id).first()
+                if not acc:
+                    return
+                amb = bg_db.query(Ambulance).filter(Ambulance.id == ambulance_id).first() if ambulance_id else None
+                await cls.send_accident_alert(bg_db, acc, ambulance=amb)
+            except Exception as exc:
+                logger.warning(f"Background alert dispatch error for {accident_id}: {exc}")
+            finally:
+                bg_db.close()
+
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(_runner())
+        except RuntimeError:
+            pass

@@ -1,6 +1,6 @@
 import datetime
 from sqlalchemy.orm import Session
-from app.auth.jwt import get_password_hash
+from app.auth.jwt import get_password_hash, verify_password
 from app.config import settings
 from app.models.user import User, UserRole
 from app.models.ambulance import Ambulance, AmbulanceStatus, AmbulanceType
@@ -192,9 +192,8 @@ def ensure_owner_admin(db: Session):
     """
     owner_email = settings.ADMIN_EMAIL.strip().lower()
     owner_name = settings.ADMIN_NAME.strip()
-    owner_hash = get_password_hash(settings.ADMIN_PASSWORD)
 
-    # Demote any unauthorized ADMIN rows
+    dirty = False
     other_admins = (
         db.query(User)
         .filter(User.role == UserRole.ADMIN, User.username != "admin", User.email != owner_email)
@@ -202,6 +201,7 @@ def ensure_owner_admin(db: Session):
     )
     for other in other_admins:
         other.role = UserRole.OPERATOR
+        dirty = True
 
     admin_user = (
         db.query(User)
@@ -209,21 +209,34 @@ def ensure_owner_admin(db: Session):
         .first()
     )
     if admin_user:
-        admin_user.email = owner_email
-        admin_user.full_name = owner_name
-        admin_user.hashed_password = owner_hash
-        admin_user.role = UserRole.ADMIN
-        admin_user.is_active = True
+        if admin_user.email != owner_email:
+            admin_user.email = owner_email
+            dirty = True
+        if admin_user.full_name != owner_name:
+            admin_user.full_name = owner_name
+            dirty = True
+        if admin_user.role != UserRole.ADMIN:
+            admin_user.role = UserRole.ADMIN
+            dirty = True
+        if not admin_user.is_active:
+            admin_user.is_active = True
+            dirty = True
+        if not verify_password(settings.ADMIN_PASSWORD, admin_user.hashed_password):
+            admin_user.hashed_password = get_password_hash(settings.ADMIN_PASSWORD)
+            dirty = True
     else:
         db.add(
             User(
                 username="admin",
                 email=owner_email,
                 full_name=owner_name,
-                hashed_password=owner_hash,
+                hashed_password=get_password_hash(settings.ADMIN_PASSWORD),
                 role=UserRole.ADMIN,
                 phone_number="+919820011223",
                 is_active=True,
             )
         )
-    db.commit()
+        dirty = True
+
+    if dirty:
+        db.commit()

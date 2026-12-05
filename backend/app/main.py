@@ -35,9 +35,27 @@ async def lifespan(app: FastAPI):
         seed_database(db)
         ensure_owner_admin(db)
         from app.models.accident import Accident
-        accidents = db.query(Accident).all()
-        for acc in accidents:
-            generate_accident_snapshot(acc.id, severity=acc.severity.value, confidence=acc.ai_confidence)
+        from app.models.ambulance import Ambulance
+        from app.models.notification import Notification
+        from app.schemas.accident import AccidentResponse
+        from app.schemas.ambulance import AmbulanceResponse
+        from app.schemas.dispatch import NotificationResponse
+        from app.api.analytics import compute_dashboard_stats
+        from app.services.cache import app_cache
+
+        acc_rows = db.query(Accident).order_by(Accident.timestamp.desc()).limit(100).all()
+        for acc in acc_rows:
+            if not os.path.exists(os.path.join("uploads", "accidents", f"{acc.id}.jpg")):
+                generate_accident_snapshot(acc.id, severity=acc.severity.value, confidence=acc.ai_confidence)
+        app_cache.set("accidents:all", [AccidentResponse.model_validate(r) for r in acc_rows], ttl_seconds=60.0)
+
+        amb_rows = db.query(Ambulance).all()
+        app_cache.set("ambulances:all", [AmbulanceResponse.model_validate(r) for r in amb_rows], ttl_seconds=60.0)
+
+        notif_rows = db.query(Notification).order_by(Notification.created_at.desc()).limit(50).all()
+        app_cache.set("notifications:50", [NotificationResponse.model_validate(r) for r in notif_rows], ttl_seconds=60.0)
+
+        compute_dashboard_stats(db)
     finally:
         db.close()
     print("--- [STARTUP] RoadGuard AI Ready to Serve Emergency Operations ---", flush=True)

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   AlertTriangle,
   Ambulance,
@@ -52,30 +52,35 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 }) => {
   const [selectedAccidentForDetail, setSelectedAccidentForDetail] = useState<Accident | null>(null);
 
-  // Calculate severity data for Recharts donut
-  const severityCounts = accidents.reduce((acc, curr) => {
-    acc[curr.severity] = (acc[curr.severity] || 0) + 1;
-    return acc;
-  }, {} as Record<string, number>);
+  // Calculate severity data for Recharts donut (memoized)
+  const severityPieData = useMemo(() => {
+    const severityCounts = accidents.reduce((acc, curr) => {
+      acc[curr.severity] = (acc[curr.severity] || 0) + 1;
+      return acc;
+    }, {} as Record<string, number>);
 
-  const severityPieData = Object.keys(severityCounts).map((key) => ({
-    name: key,
-    value: severityCounts[key],
-    color: SEVERITY_COLORS[key as keyof typeof SEVERITY_COLORS] || '#64748b',
-  }));
+    return Object.keys(severityCounts).map((key) => ({
+      name: key,
+      value: severityCounts[key],
+      color: SEVERITY_COLORS[key as keyof typeof SEVERITY_COLORS] || '#64748b',
+    }));
+  }, [accidents]);
 
   // Trend data
-  const trendData = [
-    { day: 'Mon', incidents: 4, response: 8.2 },
-    { day: 'Tue', incidents: 7, response: 7.5 },
-    { day: 'Wed', incidents: 5, response: 6.8 },
-    { day: 'Thu', incidents: 8, response: 7.9 },
-    { day: 'Fri', incidents: 11, response: 8.4 },
-    { day: 'Sat', incidents: 9, response: 7.2 },
-    { day: 'Sun', incidents: 6, response: 6.4 },
-  ];
+  const trendData = useMemo(
+    () => [
+      { day: 'Mon', incidents: 4, response: 8.2 },
+      { day: 'Tue', incidents: 7, response: 7.5 },
+      { day: 'Wed', incidents: 5, response: 6.8 },
+      { day: 'Thu', incidents: 8, response: 7.9 },
+      { day: 'Fri', incidents: 11, response: 8.4 },
+      { day: 'Sat', incidents: 9, response: 7.2 },
+      { day: 'Sun', incidents: 6, response: 6.4 },
+    ],
+    []
+  );
 
-  const recentAccidents = accidents.slice(0, 5);
+  const recentAccidents = useMemo(() => accidents.slice(0, 5), [accidents]);
 
   return (
     <div className="space-y-6">
@@ -252,6 +257,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   strokeWidth={2}
                   fillOpacity={1}
                   fill="url(#incidentGrad)"
+                  isAnimationActive={false}
                 />
                 <Area
                   type="monotone"
@@ -260,6 +266,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   strokeWidth={2}
                   fillOpacity={1}
                   fill="url(#responseGrad)"
+                  isAnimationActive={false}
                 />
               </AreaChart>
             </ResponsiveContainer>
@@ -282,6 +289,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     outerRadius={75}
                     paddingAngle={4}
                     dataKey="value"
+                    isAnimationActive={false}
                   >
                     {severityPieData.map((entry, index) => (
                       <Cell key={`cell-${index}`} fill={entry.color} />

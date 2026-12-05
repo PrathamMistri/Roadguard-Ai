@@ -10,6 +10,7 @@ from app.auth.dependencies import get_current_user, require_role
 from app.models.user import User, UserRole
 from app.dispatch.engine import DispatchEngine
 from app.websocket.connection_manager import ws_manager
+from app.services.cache import app_cache, upsert_cached_record, sync_dashboard_stats_cache
 
 router = APIRouter(prefix="/ambulances", tags=["Ambulances"])
 
@@ -19,10 +20,19 @@ def get_ambulances(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    if not status_filter:
+        cached = app_cache.get("ambulances:all")
+        if cached is not None:
+            return cached
     query = db.query(Ambulance)
     if status_filter:
         query = query.filter(Ambulance.status == status_filter)
-    return query.all()
+    rows = query.all()
+    if not status_filter:
+        serialized = [AmbulanceResponse.model_validate(r) for r in rows]
+        app_cache.set("ambulances:all", serialized, ttl_seconds=30.0)
+        return serialized
+    return rows
 
 @router.get("/nearby", response_model=List[AmbulanceNearbyResponse])
 def get_nearby_ambulances(
@@ -81,7 +91,8 @@ async def update_ambulance_status(
 
     amb.status = status_update.status
     db.commit()
-    db.refresh(amb)
+    upsert_cached_record("ambulances:all", AmbulanceResponse.model_validate(amb), ttl_seconds=60.0)
+    sync_dashboard_stats_cache()
 
     await ws_manager.broadcast("ambulance_status_updated", {
         "ambulance_id": amb.id,
@@ -104,7 +115,7 @@ async def update_ambulance_location(
     amb.longitude = location.longitude
     amb.gps_last_updated = datetime.datetime.utcnow()
     db.commit()
-    db.refresh(amb)
+    upsert_cached_record("ambulances:all", AmbulanceResponse.model_validate(amb), ttl_seconds=60.0)
 
     await ws_manager.broadcast("ambulance_location_updated", {
         "ambulance_id": amb.id,

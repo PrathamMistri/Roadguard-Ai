@@ -11,6 +11,7 @@ from app.models.user import User, UserRole
 from app.websocket.connection_manager import ws_manager
 from app.services.snapshot_generator import generate_accident_snapshot
 from app.dispatch.engine import DispatchEngine
+from app.services.cache import app_cache, upsert_cached_record, sync_dashboard_stats_cache
 
 router = APIRouter(prefix="/accidents", tags=["Accidents"])
 
@@ -23,13 +24,24 @@ def get_accidents(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    use_cache = status_filter is None and severity_filter is None and limit == 100 and offset == 0
+    if use_cache:
+        cached = app_cache.get("accidents:all")
+        if cached is not None:
+            return cached
+
     query = db.query(Accident)
     if status_filter:
         query = query.filter(Accident.status == status_filter)
     if severity_filter:
         query = query.filter(Accident.severity == severity_filter)
-    
-    return query.order_by(Accident.timestamp.desc()).offset(offset).limit(limit).all()
+
+    rows = query.order_by(Accident.timestamp.desc()).offset(offset).limit(limit).all()
+    if use_cache:
+        serialized = [AccidentResponse.model_validate(r) for r in rows]
+        app_cache.set("accidents:all", serialized, ttl_seconds=30.0)
+        return serialized
+    return rows
 
 @router.get("/{accident_id}", response_model=AccidentDetailResponse)
 def get_accident(
@@ -71,7 +83,8 @@ async def create_accident(
     )
     db.add(acc)
     db.commit()
-    db.refresh(acc)
+    upsert_cached_record("accidents:all", AccidentResponse.model_validate(acc), prepend=True, max_len=100, ttl_seconds=60.0)
+    sync_dashboard_stats_cache()
 
     await ws_manager.broadcast("accident_detected", {
         "id": acc.id,
@@ -108,7 +121,8 @@ async def update_accident(
 
     acc.updated_at = datetime.datetime.utcnow()
     db.commit()
-    db.refresh(acc)
+    upsert_cached_record("accidents:all", AccidentResponse.model_validate(acc), prepend=True, max_len=100, ttl_seconds=60.0)
+    sync_dashboard_stats_cache()
 
     await ws_manager.broadcast("accident_updated", {
         "accident_id": acc.id,
@@ -134,7 +148,8 @@ async def verify_accident(
             acc.severity = verify_req.severity
         
         db.commit()
-        db.refresh(acc)
+        upsert_cached_record("accidents:all", AccidentResponse.model_validate(acc), prepend=True, max_len=100, ttl_seconds=60.0)
+        sync_dashboard_stats_cache()
 
         await ws_manager.broadcast("accident_verified", {
             "accident_id": acc.id,
@@ -150,7 +165,8 @@ async def verify_accident(
     else:
         acc.status = AccidentStatus.FALSE_ALARM
         db.commit()
-        db.refresh(acc)
+        upsert_cached_record("accidents:all", AccidentResponse.model_validate(acc), prepend=True, max_len=100, ttl_seconds=60.0)
+        sync_dashboard_stats_cache()
         await ws_manager.broadcast("accident_updated", {
             "accident_id": acc.id,
             "status": "FALSE_ALARM"
@@ -171,7 +187,8 @@ async def mark_false_alarm(
     acc.status = AccidentStatus.FALSE_ALARM
     acc.updated_at = datetime.datetime.utcnow()
     db.commit()
-    db.refresh(acc)
+    upsert_cached_record("accidents:all", AccidentResponse.model_validate(acc), prepend=True, max_len=100, ttl_seconds=60.0)
+    sync_dashboard_stats_cache()
 
     await ws_manager.broadcast("accident_updated", {
         "accident_id": acc.id,

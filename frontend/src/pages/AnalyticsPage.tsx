@@ -132,8 +132,8 @@ export const AnalyticsPage: React.FC = () => {
                     borderRadius: '8px',
                   }}
                 />
-                <Bar dataKey="count" fill="#ef4444" radius={[6, 6, 0, 0]} name="Incidents" />
-                <Bar dataKey="resolved" fill="#10b981" radius={[6, 6, 0, 0]} name="Resolved" />
+                <Bar dataKey="count" fill="#ef4444" radius={[6, 6, 0, 0]} name="Incidents" isAnimationActive={false} />
+                <Bar dataKey="resolved" fill="#10b981" radius={[6, 6, 0, 0]} name="Resolved" isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>

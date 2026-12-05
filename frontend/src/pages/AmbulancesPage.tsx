@@ -22,12 +22,16 @@ interface AmbulancesPageProps {
   ambulances: AmbulanceType[];
   accidents: Accident[];
   onRefresh: () => void;
+  onAmbulancePatched?: (ambulanceId: string, patch: Partial<AmbulanceType>) => void;
+  onAccidentPatched?: (accidentId: string, patch: Partial<Accident>) => void;
 }
 
 export const AmbulancesPage: React.FC<AmbulancesPageProps> = ({
   ambulances,
   accidents,
   onRefresh,
+  onAmbulancePatched,
+  onAccidentPatched,
 }) => {
   const { user } = useAuth();
   const isDriver = user?.role === 'AMBULANCE_DRIVER';
@@ -63,23 +67,34 @@ export const AmbulancesPage: React.FC<AmbulancesPageProps> = ({
       alert('Please select an accident to dispatch to');
       return;
     }
+    const prevAmbStatus = ambulances.find((a) => a.id === ambId)?.status;
+    onAmbulancePatched?.(ambId, { status: 'DISPATCHED' });
+    onAccidentPatched?.(selectedAccidentForDispatch, {
+      status: 'AMBULANCE_ASSIGNED',
+      assigned_ambulance_id: ambId,
+    });
+
     setIsDispatching(true);
     try {
       await dispatchApi.create(selectedAccidentForDispatch, ambId);
-      onRefresh();
     } catch (e) {
       console.error(e);
+      if (prevAmbStatus) onAmbulancePatched?.(ambId, { status: prevAmbStatus });
+      onRefresh();
     } finally {
       setIsDispatching(false);
     }
   };
 
-  const handleQuickStatusChange = async (ambId: string, status: string) => {
+  const handleQuickStatusChange = async (ambId: string, status: AmbulanceType['status']) => {
+    const prevStatus = ambulances.find((a) => a.id === ambId)?.status;
+    onAmbulancePatched?.(ambId, { status });
     try {
       await ambulancesApi.updateStatus(ambId, status);
-      onRefresh();
     } catch (e) {
       console.error(e);
+      if (prevStatus) onAmbulancePatched?.(ambId, { status: prevStatus });
+      onRefresh();
     }
   };
 
@@ -175,6 +190,7 @@ export const AmbulancesPage: React.FC<AmbulancesPageProps> = ({
             ambulance={selectedAmbulanceForDriver}
             assignedAccident={accidents[0]}
             onRefresh={onRefresh}
+            onAmbulancePatched={onAmbulancePatched}
           />
         </div>
       ) : (

@@ -19,27 +19,33 @@ interface DriverMobileViewProps {
   ambulance: any;
   assignedAccident?: any;
   onRefresh: () => void;
+  onAmbulancePatched?: (ambulanceId: string, patch: any) => void;
 }
 
 export const DriverMobileView: React.FC<DriverMobileViewProps> = ({
   ambulance,
   assignedAccident,
   onRefresh,
+  onAmbulancePatched,
 }) => {
   const [currentStatus, setCurrentStatus] = useState(ambulance?.status || 'AVAILABLE');
   const [isUpdating, setIsUpdating] = useState(false);
   const [gpsSimulating, setGpsSimulating] = useState(false);
 
   const handleStatusUpdate = async (status: string) => {
+    const prev = currentStatus;
+    setCurrentStatus(status);
+    if (ambulance) onAmbulancePatched?.(ambulance.id, { status });
     setIsUpdating(true);
     try {
       if (ambulance) {
         await ambulancesApi.updateStatus(ambulance.id, status);
-        setCurrentStatus(status);
-        onRefresh();
       }
     } catch (e) {
       console.error(e);
+      setCurrentStatus(prev);
+      if (ambulance) onAmbulancePatched?.(ambulance.id, { status: prev });
+      onRefresh();
     } finally {
       setIsUpdating(false);
     }

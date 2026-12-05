@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Search,
   Filter,
@@ -22,12 +22,14 @@ interface AccidentsPageProps {
   accidents: Accident[];
   onSelectAccident: (accident: Accident) => void;
   onRefresh: () => void;
+  onAccidentPatched?: (accidentId: string, patch: Partial<Accident>) => void;
 }
 
 export const AccidentsPage: React.FC<AccidentsPageProps> = ({
   accidents,
   onSelectAccident,
   onRefresh,
+  onAccidentPatched,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [severityFilter, setSeverityFilter] = useState<string>('ALL');
@@ -35,43 +37,74 @@ export const AccidentsPage: React.FC<AccidentsPageProps> = ({
   const [selectedAccident, setSelectedAccident] = useState<Accident | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
 
-  const filteredAccidents = accidents.filter((acc) => {
-    const matchesSearch =
-      acc.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      acc.address.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesSeverity = severityFilter === 'ALL' || acc.severity === severityFilter;
-    const matchesStatus = statusFilter === 'ALL' || acc.status === statusFilter;
-    return matchesSearch && matchesSeverity && matchesStatus;
-  });
+  const filteredAccidents = useMemo(() => {
+    const term = searchTerm.toLowerCase();
+    return accidents.filter((acc) => {
+      const matchesSearch =
+        !term ||
+        acc.id.toLowerCase().includes(term) ||
+        acc.address.toLowerCase().includes(term);
+      const matchesSeverity = severityFilter === 'ALL' || acc.severity === severityFilter;
+      const matchesStatus = statusFilter === 'ALL' || acc.status === statusFilter;
+      return matchesSearch && matchesSeverity && matchesStatus;
+    });
+  }, [accidents, searchTerm, severityFilter, statusFilter]);
 
   const handleVerify = async (accId: string, confirmed: boolean) => {
+    const prevStatus = selectedAccident?.id === accId ? selectedAccident.status : undefined;
+    const optimisticStatus: AccidentStatus = confirmed ? 'VERIFIED' : 'FALSE_ALARM';
+
+    if (selectedAccident && selectedAccident.id === accId) {
+      setSelectedAccident({ ...selectedAccident, status: optimisticStatus });
+    }
+    onAccidentPatched?.(accId, { status: optimisticStatus });
+
     setIsUpdating(true);
     try {
-      await accidentsApi.verify(accId, confirmed);
-      onRefresh();
-      if (selectedAccident && selectedAccident.id === accId) {
-        setSelectedAccident({
-          ...selectedAccident,
-          status: confirmed ? 'VERIFIED' : 'FALSE_ALARM',
-        });
+      const resp = await accidentsApi.verify(accId, confirmed);
+      if (resp.data) {
+        onAccidentPatched?.(accId, resp.data);
+        if (selectedAccident && selectedAccident.id === accId) {
+          setSelectedAccident(resp.data);
+        }
       }
     } catch (e) {
       console.error(e);
+      if (prevStatus) {
+        onAccidentPatched?.(accId, { status: prevStatus });
+        if (selectedAccident && selectedAccident.id === accId) {
+          setSelectedAccident({ ...selectedAccident, status: prevStatus });
+        }
+      }
+      onRefresh();
     } finally {
       setIsUpdating(false);
     }
   };
 
   const handleStatusChange = async (accId: string, newStatus: AccidentStatus) => {
+    const prevStatus = selectedAccident?.id === accId ? selectedAccident.status : undefined;
+
+    if (selectedAccident && selectedAccident.id === accId) {
+      setSelectedAccident({ ...selectedAccident, status: newStatus });
+    }
+    onAccidentPatched?.(accId, { status: newStatus });
+
     setIsUpdating(true);
     try {
-      await accidentsApi.update(accId, { status: newStatus });
-      onRefresh();
-      if (selectedAccident && selectedAccident.id === accId) {
-        setSelectedAccident({ ...selectedAccident, status: newStatus });
+      const resp = await accidentsApi.update(accId, { status: newStatus });
+      if (resp.data) {
+        onAccidentPatched?.(accId, resp.data);
       }
     } catch (e) {
       console.error(e);
+      if (prevStatus) {
+        onAccidentPatched?.(accId, { status: prevStatus });
+        if (selectedAccident && selectedAccident.id === accId) {
+          setSelectedAccident({ ...selectedAccident, status: prevStatus });
+        }
+      }
+      onRefresh();
     } finally {
       setIsUpdating(false);
     }
@@ -168,6 +201,8 @@ export const AccidentsPage: React.FC<AccidentsPageProps> = ({
                 <img
                   src={acc.snapshot_url || '/uploads/accidents/default.jpg'}
                   alt={acc.id}
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   onError={(e) => {
                     (e.target as HTMLImageElement).src =

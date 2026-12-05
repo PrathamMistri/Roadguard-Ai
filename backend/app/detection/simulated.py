@@ -11,6 +11,9 @@ from app.services.snapshot_generator import generate_accident_snapshot
 from app.services.haversine import haversine_distance, estimate_eta_minutes
 from app.notifications.service import NotificationService
 from app.websocket.connection_manager import ws_manager
+from app.services.cache import upsert_cached_record, sync_dashboard_stats_cache
+from app.schemas.accident import AccidentResponse
+from app.schemas.ambulance import AmbulanceResponse
 
 logger = logging.getLogger("roadguard.simulation")
 
@@ -71,7 +74,7 @@ async def trigger_simulated_accident(db: Session) -> dict:
 
     now = datetime.datetime.utcnow()
 
-    # 3. Create Accident Incident Record
+    # 3. Create Accident Incident Record + Event Record + Nearest Ambulance Dispatch in ONE DB commit
     accident = Accident(
         id=accident_id,
         timestamp=now,
@@ -89,9 +92,7 @@ async def trigger_simulated_accident(db: Session) -> dict:
         updated_at=now
     )
     db.add(accident)
-    db.commit()
 
-    # Create Event Record
     event = AccidentEvent(
         accident_id=accident.id,
         frame_index=142,
@@ -102,7 +103,43 @@ async def trigger_simulated_accident(db: Session) -> dict:
         details_json=f'{{"overlap_signal": 38.5, "deceleration_signal": 28.0, "trajectory_signal": 16.5, "stationary_signal": 20.0, "location": "{loc["address"]}"}}'
     )
     db.add(event)
+
+    # 4. Find Nearest Available Ambulance
+    available_ambulances = db.query(Ambulance).filter(Ambulance.status == AmbulanceStatus.AVAILABLE).all()
+    selected_ambulance = None
+    min_dist = float('inf')
+    eta_min = 5.0
+
+    for amb in available_ambulances:
+        dist = haversine_distance(accident.latitude, accident.longitude, amb.latitude, amb.longitude)
+        if dist < min_dist:
+            min_dist = dist
+            selected_ambulance = amb
+
+    dispatch = None
+    if selected_ambulance:
+        eta_min = estimate_eta_minutes(min_dist)
+        selected_ambulance.status = AmbulanceStatus.EN_ROUTE  # Simulate immediate driver acceptance in demo
+        accident.assigned_ambulance_id = selected_ambulance.id
+        accident.status = AccidentStatus.AMBULANCE_EN_ROUTE
+
+        dispatch = Dispatch(
+            accident_id=accident.id,
+            ambulance_id=selected_ambulance.id,
+            dispatched_at=now,
+            responded_at=now + datetime.timedelta(seconds=4),
+            status=DispatchStatus.ACCEPTED,
+            estimated_distance_km=min_dist,
+            estimated_eta_minutes=eta_min
+        )
+        db.add(dispatch)
+
     db.commit()
+
+    upsert_cached_record("accidents:all", AccidentResponse.model_validate(accident), prepend=True, max_len=100, ttl_seconds=60.0)
+    if selected_ambulance:
+        upsert_cached_record("ambulances:all", AmbulanceResponse.model_validate(selected_ambulance), ttl_seconds=60.0)
+    sync_dashboard_stats_cache()
 
     # Broadcast initial accident detected event
     await ws_manager.broadcast("accident_detected", {
@@ -117,44 +154,10 @@ async def trigger_simulated_accident(db: Session) -> dict:
         "snapshot_url": accident.snapshot_url
     })
 
-    # 4. Find Nearest Available Ambulance
-    available_ambulances = db.query(Ambulance).filter(Ambulance.status == AmbulanceStatus.AVAILABLE).all()
-    selected_ambulance = None
-    min_dist = float('inf')
-    eta_min = 5.0
-
-    for amb in available_ambulances:
-        dist = haversine_distance(accident.latitude, accident.longitude, amb.latitude, amb.longitude)
-        if dist < min_dist:
-            min_dist = dist
-            selected_ambulance = amb
-
-    if selected_ambulance:
-        eta_min = estimate_eta_minutes(min_dist)
-        selected_ambulance.status = AmbulanceStatus.EN_ROUTE  # Simulate immediate driver acceptance in demo
-        accident.assigned_ambulance_id = selected_ambulance.id
-        accident.status = AccidentStatus.AMBULANCE_EN_ROUTE
-
-        # Create Dispatch Record
-        dispatch = Dispatch(
-            accident_id=accident.id,
-            ambulance_id=selected_ambulance.id,
-            dispatched_at=now,
-            responded_at=now + datetime.timedelta(seconds=4),
-            status=DispatchStatus.ACCEPTED,
-            estimated_distance_km=min_dist,
-            estimated_eta_minutes=eta_min
-        )
-        db.add(dispatch)
-
-    db.commit()
-    db.refresh(accident)
-
-    # 5. Send Multi-Channel Notifications
-    await NotificationService.send_accident_alert(
-        db,
-        accident,
-        ambulance=selected_ambulance
+    # 5. Send Multi-Channel Notifications in background so Simulate button responds fast
+    NotificationService.dispatch_accident_alert_background(
+        accident.id,
+        ambulance_id=selected_ambulance.id if selected_ambulance else None,
     )
 
     # Broadcast updated states

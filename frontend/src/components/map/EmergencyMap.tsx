@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Circle, Polyline, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { Accident, Ambulance } from '../../types';
 import { StatusBadge } from '../common/StatusBadge';
 import { SeverityBadge } from '../common/SeverityBadge';
-import { AlertTriangle, Navigation, Phone, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { Navigation } from 'lucide-react';
 
 interface EmergencyMapProps {
   accidents: Accident[];
@@ -17,13 +17,19 @@ interface EmergencyMapProps {
   showEmergencyRadius?: boolean;
 }
 
-// Custom DivIcon Generators for 100% reliable icon rendering with glowing pulses
+const iconCache = new Map<string, L.DivIcon>();
+
+// Cached DivIcon Generators so React re-renders never recreate Leaflet DOM icons unnecessarily
 const createAccidentIcon = (severity: string, isSelected: boolean) => {
+  const key = `acc:${severity}:${isSelected ? 1 : 0}`;
+  const cached = iconCache.get(key);
+  if (cached) return cached;
+
   const isCritical = severity === 'CRITICAL';
   const color = isCritical ? '#ef4444' : severity === 'HIGH' ? '#f59e0b' : '#3b82f6';
   const pulse = isCritical || isSelected ? 'animate-ping' : '';
-  
-  return L.divIcon({
+
+  const icon = L.divIcon({
     className: 'custom-map-icon',
     html: `
       <div style="position: relative; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center;">
@@ -41,14 +47,20 @@ const createAccidentIcon = (severity: string, isSelected: boolean) => {
     iconAnchor: [17, 17],
     popupAnchor: [0, -17],
   });
+  iconCache.set(key, icon);
+  return icon;
 };
 
 const createAmbulanceIcon = (status: string) => {
+  const key = `amb:${status}`;
+  const cached = iconCache.get(key);
+  if (cached) return cached;
+
   const isEnRoute = status === 'EN_ROUTE' || status === 'DISPATCHED' || status === 'TRANSPORTING';
   const color = isEnRoute ? '#3b82f6' : status === 'AVAILABLE' ? '#10b981' : '#64748b';
   const pulse = isEnRoute ? 'animate-pulse' : '';
 
-  return L.divIcon({
+  const icon = L.divIcon({
     className: 'custom-map-icon',
     html: `
       <div style="position: relative; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center;">
@@ -65,14 +77,21 @@ const createAmbulanceIcon = (status: string) => {
     iconAnchor: [16, 16],
     popupAnchor: [0, -16],
   });
+  iconCache.set(key, icon);
+  return icon;
 };
 
-// Auto-pan and container resize helper components
-const MapViewUpdater: React.FC<{ center: [number, number]; zoom: number }> = ({ center, zoom }) => {
+// Auto-pan only when target coordinates or zoom actually change
+const MapViewUpdater: React.FC<{ lat: number; lng: number; zoom: number }> = ({ lat, lng, zoom }) => {
   const map = useMap();
+  const prevRef = useRef<string>(`${lat},${lng},${zoom}`);
   useEffect(() => {
-    map.flyTo(center, zoom, { duration: 1.2 });
-  }, [center, zoom, map]);
+    const nextKey = `${lat},${lng},${zoom}`;
+    if (prevRef.current !== nextKey) {
+      prevRef.current = nextKey;
+      map.flyTo([lat, lng], zoom, { duration: 0.9 });
+    }
+  }, [lat, lng, zoom, map]);
   return null;
 };
 
@@ -88,12 +107,14 @@ const MapResizer: React.FC = () => {
   return null;
 };
 
-export const EmergencyMap: React.FC<EmergencyMapProps> = ({
+const DEFAULT_MUMBAI_CENTER: [number, number] = [19.0760, 72.8777];
+
+const EmergencyMapBase: React.FC<EmergencyMapProps> = ({
   accidents,
   ambulances,
   selectedAccident,
   onSelectAccident,
-  center = [19.0760, 72.8777], // Default Mumbai Center
+  center = DEFAULT_MUMBAI_CENTER,
   zoom = 12,
   height = '560px',
   showEmergencyRadius = true,
@@ -257,7 +278,7 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
         scrollWheelZoom={true}
       >
         <MapResizer />
-        <MapViewUpdater center={activeCenter} zoom={selectedAccident ? 13 : zoom} />
+        <MapViewUpdater lat={activeCenter[0]} lng={activeCenter[1]} zoom={selectedAccident ? 13 : zoom} />
 
         {/* Dynamic Tile Layer */}
         <TileLayer
@@ -387,3 +408,5 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
     </div>
   );
 };
+
+export const EmergencyMap = React.memo(EmergencyMapBase);

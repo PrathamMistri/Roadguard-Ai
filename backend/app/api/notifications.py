@@ -8,6 +8,7 @@ from app.schemas.dispatch import NotificationResponse, NotificationCreateTest
 from app.notifications.service import NotificationService
 from app.auth.dependencies import get_current_user, require_role
 from app.models.user import User, UserRole
+from app.services.cache import app_cache
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
 
@@ -17,7 +18,16 @@ def get_notifications(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.OPERATOR])),
 ):
-    return db.query(Notification).order_by(Notification.created_at.desc()).limit(limit).all()
+    if limit == 50:
+        cached = app_cache.get("notifications:50")
+        if cached is not None:
+            return cached
+    rows = db.query(Notification).order_by(Notification.created_at.desc()).limit(limit).all()
+    if limit == 50:
+        serialized = [NotificationResponse.model_validate(r) for r in rows]
+        app_cache.set("notifications:50", serialized, ttl_seconds=30.0)
+        return serialized
+    return rows
 
 @router.post("/test", response_model=NotificationResponse)
 async def send_test_notification(

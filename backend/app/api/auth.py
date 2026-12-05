@@ -11,7 +11,8 @@ from app.config import settings
 from app.models.user import User, UserRole
 from app.schemas.auth import UserLogin, UserCreate, UserResponse, Token
 from app.auth.jwt import verify_password, get_password_hash, create_access_token
-from app.auth.dependencies import get_current_user, require_role
+from app.auth.dependencies import get_current_user, require_role, _clone_detached_user
+from app.services.cache import app_cache
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -48,6 +49,7 @@ def login(login_data: UserLogin, db: Session = Depends(get_db)):
         data={"sub": user.username, "role": user.role.value},
         expires_delta=access_token_expires,
     )
+    app_cache.set(f"user:{user.username}", _clone_detached_user(user), ttl_seconds=180.0)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -90,12 +92,14 @@ def register(user_in: UserCreate, db: Session = Depends(get_db)):
     db.add(user)
     db.commit()
     db.refresh(user)
+    app_cache.set(f"user:{user.username}", _clone_detached_user(user), ttl_seconds=180.0)
 
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     token = create_access_token(
         data={"sub": user.username, "role": user.role.value},
         expires_delta=access_token_expires,
     )
+    app_cache.set(f"user:{user.username}", _clone_detached_user(user), ttl_seconds=180.0)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -153,6 +157,7 @@ def create_operator_user(
     db.add(user)
     db.commit()
     db.refresh(user)
+    app_cache.set(f"user:{user.username}", _clone_detached_user(user), ttl_seconds=180.0)
     return user
 
 
@@ -170,4 +175,5 @@ def toggle_user_active(
     user.is_active = not user.is_active
     db.commit()
     db.refresh(user)
+    app_cache.invalidate(f"user:{user.username}")
     return user
